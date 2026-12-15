@@ -1,0 +1,57 @@
+# --- Python ---
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# --- Datos descargados ---
+# Se obtienen con las instrucciones de data/raw/keel/README.md
+data/raw/keel/*
+!data/raw/keel/README.md
+
+# --- Material con derechos de autor del artículo original ---
+# El PDF de la editorial y su transcripción completa no se redistribuyen.
+referencias/articulo_original/Tao2026_LEAO.pdf
+referencias/articulo_original/Tao2026_LEAO_transcripcion.md
+
+# --- LaTeX (auxiliares; main.pdf sí se versiona) ---
+articulo/*.aux
+articulo/*.bbl
+articulo/*.blg
+articulo/*.fdb_latexmk
+articulo/*.fls
+articulo/*.log
+articulo/*.out
+articulo/*.toc
+articulo/*.lof
+articulo/*.lot
+articulo/*.nav
+articulo/*.snm
+articulo/*.synctex.gz
+articulo/*.synctex(busy)
+
+# --- Registros de ejecución ---
+results/logs/
+
+# --- Variables de entorno y secretos ---
+.env
+.env.*
+
+# --- Editor y sistema ---
+.vscode/
+.idea/
+.claude/
+*.swp
+*~
+.DS_Store
+Thumbs.db

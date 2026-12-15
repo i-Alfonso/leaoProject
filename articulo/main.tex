@@ -1,0 +1,466 @@
+\documentclass[conference,a4paper]{IEEEtran}
+
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla,es-nodecimaldot,es-noshorthands,es-nolayout]{babel}
+\usepackage{newtxtext,newtxmath}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{pdftitle={¿Dónde genera LEAO sus ejemplos sintéticos?}, pdfauthor={Alfonso Pérez García}}
+
+\graphicspath{{../results/figures/}}
+
+\newcommand{\Hent}{\mathcal{H}}
+\newcommand{\Lobj}{\mathcal{L}}
+\newcommand{\xmin}{x_{\mathrm{min}}}
+\newcommand{\xmaj}{x_{\mathrm{maj}}}
+\newcommand{\Xmin}{\mathcal{X}_{\mathrm{min}}}
+\newcommand{\Xmaj}{\mathcal{X}_{\mathrm{maj}}}
+\newcommand{\dM}{d_M}
+\newcommand{\stopprob}{\texttt{stop\_prob}}
+
+\floatname{algorithm}{Algoritmo}
+\renewcommand{\algorithmicrequire}{\textbf{Entrada:}}
+\renewcommand{\algorithmicensure}{\textbf{Salida:}}
+\renewcommand{\IEEEkeywordsname}{Palabras clave}
+
+\hyphenation{so-bre-mues-treo mi-no-ri-ta-ria mi-no-ri-ta-rias ma-yo-ri-ta-ria ma-yo-ri-ta-rias sin-té-ti-cos}
+
+\begin{document}
+
+\title{¿Dónde genera LEAO sus ejemplos sintéticos?}
+
+\author{\IEEEauthorblockN{Alfonso Pérez García}
+\IEEEauthorblockA{Benemérita Universidad Autónoma de Puebla\\
+Puebla, México\\
+\href{mailto:alfonso.089911@gmail.com.mx}{alfonso.089911@gmail.com.mx}}}
+
+\maketitle
+
+\begin{abstract}
+LEAO (\textit{Local Entropy-Adversarial Oversampling}) es un método de sobremuestreo reciente que elige las semillas minoritarias según su entropía local y mueve cada ejemplo sintético mediante descenso de gradiente sobre una función que, según su autor, lo atrae hacia la semilla y lo repele de un vecino mayoritario. El autor afirma que así los sintéticos quedan en zonas separables, sin invadir la región de la clase mayoritaria, y reporta mejoras significativas frente a doce métodos. En este trabajo implementamos LEAO desde cero a partir de su descripción y medimos dónde coloca sus sintéticos, comparándolo con SMOTE y Borderline-SMOTE en tres escenarios bidimensionales con traslape controlado y en seis conjuntos de KEEL. Los pesos por entropía funcionan como se describe: el 69\,\% de los sintéticos de LEAO queda junto a minoritarios de entropía alta, contra el 47\,\% de SMOTE. Sin embargo, LEAO no invade menos la zona mayoritaria (13.9\,\% contra 11.8\,\%), y al eliminar la parada aleatoria la invasión sube a 19.9\,\%. Mostramos analíticamente que la curva de equilibrio $\Lobj=0$ se sitúa más cerca del vecino mayoritario que de la semilla siempre que la semilla tenga más entropía, lo que ocurre en el 67\,\% de los pares. Con los parámetros recomendados, la optimización da en promedio dos pasos y el desempeño de LEAO no se distingue estadísticamente del de SMOTE.
+\end{abstract}
+
+\begin{IEEEkeywords}
+clasificación desbalanceada, sobremuestreo, traslape de clases, entropía local, replicación
+\end{IEEEkeywords}
+
+% =====================================================================================
+\section{Introducción}
+
+En muchos problemas de clasificación una de las clases aparece con mucha menor frecuencia que la otra: fraudes, fallas de equipo o diagnósticos poco comunes. Un clasificador entrenado sin ninguna corrección tiende a favorecer a la clase mayoritaria y a ignorar justamente los casos que interesa detectar~\cite{he2009learning}. La forma más usada de corregirlo es el sobremuestreo, es decir, agregar ejemplos sintéticos de la clase minoritaria hasta equilibrar las clases. SMOTE~\cite{chawla2002smote} genera cada ejemplo nuevo sobre el segmento que une dos minoritarios vecinos, y desde su publicación han aparecido decenas de variantes~\cite{fernandez2018smote,kovacs2019empirical}.
+
+El desbalance por sí solo no siempre es el problema principal. Cuando las clases se traslapan, la dificultad crece de forma notable~\cite{napierala2016types,santos2023overlap}, y es ahí donde SMOTE resulta más criticado: al interpolar sin mirar a la clase mayoritaria, puede colocar ejemplos sintéticos dentro de la región que pertenece a la otra clase y empeorar la confusión que se buscaba reducir.
+
+Tao~\cite{tao2026leao} propuso recientemente LEAO para atacar este caso. El método estima la entropía local de cada instancia, genera más sintéticos alrededor de los minoritarios de entropía alta y desplaza cada sintético con descenso de gradiente sobre una función ``adversarial'' que, según el autor, atrae los puntos hacia la clase minoritaria, los repele de la mayoritaria y los guía hacia ``regiones con fronteras claras'' sin cruzarlas. El artículo reporta que LEAO obtiene el mejor ranking promedio frente a doce métodos en 48 conjuntos de datos, con cuatro clasificadores y tres métricas.
+
+Esa evaluación es amplia, pero mide solo el resultado final; la afirmación central, que los sintéticos quedan en mejores lugares, no se comprueba de forma directa. El objetivo de este trabajo es verificar, con una implementación propia, si LEAO genera sus ejemplos sintéticos en mejores lugares que SMOTE, sin invadir la zona de la clase mayoritaria, y si eso se traduce en un mejor desempeño de clasificación. Para ello planteamos tres preguntas:
+
+\begin{itemize}
+\item \textbf{P1.} ¿LEAO supera a SMOTE y a Borderline-SMOTE en AUC, G-mean y F-measure?
+\item \textbf{P2.} ¿Los sintéticos de LEAO invaden menos la zona mayoritaria?
+\item \textbf{P3.} ¿Las diferencias de ubicación explican las diferencias de desempeño?
+\end{itemize}
+
+El trabajo aporta una implementación abierta de LEAO con las decisiones que el artículo original deja sin especificar, un conjunto de métricas de ubicación de los sintéticos, un análisis del papel de la parada aleatoria y una explicación analítica de por qué el equilibrio de la función adversarial puede quedar dentro del territorio mayoritario.
+
+% =====================================================================================
+\section{Antecedentes}
+
+\subsection{Sobremuestreo con SMOTE y Borderline-SMOTE}
+
+Sea $\Xmin$ el conjunto de instancias minoritarias y $\Xmaj$ el de mayoritarias. SMOTE elige una instancia $x_i \in \Xmin$, toma al azar uno de sus $k$ vecinos minoritarios más cercanos $x_j$ (normalmente $k=5$) y crea
+\begin{equation}
+x_{\mathrm{new}} = x_i + \lambda\,(x_j - x_i), \qquad \lambda \sim U(0,1).
+\end{equation}
+El procedimiento se repite hasta igualar el tamaño de las clases. Todas las semillas tienen la misma probabilidad de ser elegidas, de modo que los sintéticos se reparten por toda la clase minoritaria.
+
+Borderline-SMOTE~\cite{han2005borderline} restringe las semillas a las instancias en ``peligro'': aquellas con al menos la mitad, pero no todos, de sus $m$ vecinos en la clase mayoritaria. La idea es reforzar la frontera, que es donde el clasificador se equivoca. LEAO comparte esa intención, pero mide la dificultad con entropía y agrega un desplazamiento posterior de cada sintético.
+
+\subsection{Traslape y tipos de instancias minoritarias}
+
+Napierala y Stefanowski~\cite{napierala2016types} clasifican cada instancia minoritaria según cuántos de sus cinco vecinos más cercanos son mayoritarios: \textit{safe} (0 o 1), \textit{borderline} (2 o 3), \textit{rare} (4) y \textit{outlier} (5). Un conjunto con pocos minoritarios \textit{safe} tiene un traslape alto. El artículo de LEAO usa esta tipología para describir sus datos; aquí la aplicamos también a los sintéticos, lo que da una forma directa de medir dónde quedan.
+
+\subsection{Entropía local y distancia de Mahalanobis}
+
+Si $p(x)$ es la probabilidad estimada de que $x$ pertenezca a la clase minoritaria, la entropía binaria~\cite{shannon1948}
+\begin{equation}
+\Hent(x) = -\big[q\ln q + (1-q)\ln(1-q)\big],
+\label{eq:entropia}
+\end{equation}
+donde $q$ es $p(x)$ recortada al intervalo $[\epsilon, 1-\epsilon]$, vale cero cuando el modelo está seguro de la clase y alcanza su máximo, $\ln 2$, cuando $p(x)=0.5$. Es una medida natural de la incertidumbre en la vecindad de una instancia. La Ec.~(1) del artículo original, equivalente a nuestra~\eqref{eq:entropia}, omite el signo negativo, lo que daría entropías negativas; lo tratamos como una errata y usamos la forma estándar~\eqref{eq:entropia}.
+
+LEAO mide las distancias con la distancia de Mahalanobis~\cite{mahalanobis1936}, $\dM(x,y)=\sqrt{(x-y)^\top S^{-1}(x-y)}$, donde $S$ es la matriz de covarianza de los datos. A diferencia de la distancia euclidiana, tiene en cuenta la escala de cada atributo y la correlación entre ellos.
+
+% =====================================================================================
+\section{El método LEAO}
+
+\subsection{Selección de semillas por entropía}
+
+LEAO estima $p(x)$ para todas las instancias con un clasificador auxiliar (el autor recomienda Bagging~\cite{breiman1996bagging}) y calcula su entropía con~\eqref{eq:entropia}. Cada minoritario $x^i_{\mathrm{min}}$ recibe un peso proporcional a su entropía, y el número de sintéticos que genera es
+\begin{equation}
+N(x^i_{\mathrm{min}}) = \frac{\Hent(x^i_{\mathrm{min}})}{\sum_{x\in\Xmin}\Hent(x)}\,\big(|\Xmaj|-|\Xmin|\big).
+\label{eq:pesos}
+\end{equation}
+Los minoritarios de entropía casi nula, que están rodeados de su propia clase, generan pocos sintéticos o ninguno. La Fig.~\ref{fig:entropia} muestra la entropía estimada en uno de nuestros escenarios bidimensionales: los círculos grandes se concentran donde las clases se mezclan.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.6\columnwidth]{fig_entropia_2d.pdf}
+\caption{Entropía local estimada con Bagging en el escenario 2D de traslape medio. El radio de cada círculo es proporcional a la entropía de la instancia.}
+\label{fig:entropia}
+\end{figure}
+
+\subsection{Función adversarial y su optimización}
+
+Para cada sintético, LEAO toma su semilla $\xmin$ y elige al azar un vecino $\xmaj$ entre sus $k$ mayoritarios más cercanos. La función objetivo es
+\begin{equation}
+\Lobj(x) = \Hent(\xmin)\,e^{-\alpha\,\dM(x,\xmin)} - \Hent(\xmaj)\,e^{-\alpha\,\dM(x,\xmaj)},
+\label{eq:objetivo}
+\end{equation}
+con $\alpha>0$ como factor de decaimiento. El primer término es positivo y máximo en la semilla; el segundo es negativo y mínimo en el vecino mayoritario. Su gradiente es
+\begin{multline}
+\nabla_x\Lobj = -\alpha\,\Hent(\xmin)\,e^{-\alpha d_1}\,\frac{S^{-1}(x-\xmin)}{d_1} \\
++ \alpha\,\Hent(\xmaj)\,e^{-\alpha d_2}\,\frac{S^{-1}(x-\xmaj)}{d_2},
+\label{eq:gradiente}
+\end{multline}
+con $d_1=\dM(x,\xmin)$ y $d_2=\dM(x,\xmaj)$. Comprobamos numéricamente, por diferencias finitas, que~\eqref{eq:gradiente} es el gradiente correcto de~\eqref{eq:objetivo}. Cada sintético parte de su semilla y se actualiza con
+\begin{equation}
+x^{t+1} = x^t - \eta\,\nabla_x\Lobj(x^t),
+\label{eq:descenso}
+\end{equation}
+hasta que $\Lobj(x)\le 0$ o se agotan las iteraciones. Para que los sintéticos no se amontonen sobre la curva $\Lobj=0$, el método añade dos fuentes de variación: cada sintético recibe un paso $\eta$ aleatorio y, en cada iteración, la optimización se interrumpe con probabilidad \stopprob. El Algoritmo~\ref{alg:leao} resume el procedimiento.
+
+Conviene leer~\eqref{eq:descenso} con cuidado. Al sustituir~\eqref{eq:gradiente}, el primer término de la actualización empuja $x$ en la dirección de $S^{-1}(x-\xmin)$, que aumenta $d_1$; es decir, lo aleja de la semilla, y el segundo lo acerca a $\xmaj$. Minimizar $\Lobj$ significa salir de la zona donde domina la semilla y avanzar hacia el vecino mayoritario; lo único que impide cruzar es que el proceso se detiene al llegar a $\Lobj=0$. La Fig.~\ref{fig:adversarial} lo ilustra con un par concreto: las trayectorias salen de A y terminan sobre la curva de equilibrio, que queda más cerca de B que de A. Las dos trayectorias que parten en dirección contraria a B nunca alcanzan el equilibrio y siguen alejándose hasta agotar las iteraciones.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_funcion_adversarial.pdf}
+\caption{(a) Función adversarial $\Lobj(x)$ para la semilla minoritaria de mayor entropía (A) y un mayoritario cercano (B) del escenario de traslape medio. (b) Contornos, curva $\Lobj=0$ (negra) y trayectorias de 25 sintéticos sin parada aleatoria.}
+\label{fig:adversarial}
+\end{figure}
+
+\begin{algorithm}[t]
+\caption{LEAO, según~\cite{tao2026leao}, con nuestras decisiones}
+\label{alg:leao}
+\small
+\begin{algorithmic}[1]
+\Require $\Xmin$, $\Xmaj$, $k$, $\alpha$, iteraciones $T$, \stopprob
+\State Calcular $S^{-1}$ con los datos de entrenamiento
+\State Estimar $p(x)$ con Bagging \textit{out-of-bag} y $\Hent(x)$ con~\eqref{eq:entropia}
+\State Calcular $N(x^i_{\mathrm{min}})$ con~\eqref{eq:pesos}
+\For{cada semilla $\xmin$ y cada uno de sus $N(\xmin)$ sintéticos}
+  \State $\xmaj \gets$ uno al azar de los $k$ mayoritarios más cercanos
+  \State $x \gets \xmin + $ perturbación pequeña; $\eta \sim U(0.01, 0.5)$
+  \For{$t = 1,\dots,T$}
+    \State \textbf{con probabilidad} \stopprob\ \textbf{terminar}
+    \State $x \gets x - \eta\,\nabla_x\Lobj(x)$
+    \State \textbf{si} $\Lobj(x)\le 0$ \textbf{terminar}
+  \EndFor
+  \State Agregar $x$ al conjunto de sintéticos
+\EndFor
+\Ensure $\Xmaj \cup \Xmin \cup$ sintéticos
+\end{algorithmic}
+\end{algorithm}
+
+\subsection{Decisiones de implementación}
+
+El artículo no publica código y varios detalles quedan abiertos. La Tabla~\ref{tab:decisiones} resume cómo los resolvimos. La más delicada es la primera iteración: si $x=\xmin$, entonces $d_1=0$ y el gradiente~\eqref{eq:gradiente} no está definido. Lo resolvimos con una perturbación inicial de $10^{-3}$ desviaciones estándar en cada atributo.
+
+Esa decisión produjo el único error serio del desarrollo, que revela una fragilidad del método. En ecoli3 y ecoli4, el atributo \texttt{chg} vale 1 en una sola instancia; cuando esa instancia cae en el conjunto de prueba, el atributo es constante en entrenamiento. Nuestra primera versión perturbaba también esa dirección, y como $S^{-1}$ es enorme donde no hay varianza, el gradiente lanzaba los sintéticos hasta 209 desviaciones estándar de su semilla. Corregimos el problema dejando sin perturbar los atributos constantes, pero el problema de fondo persiste: el gradiente multiplica por $S^{-1}$, así que cualquier dirección de varianza casi nula produce pasos desproporcionados. El artículo no menciona regularización de la covarianza.
+
+\begin{table}[t]
+\centering
+\caption{Detalles no especificados en~\cite{tao2026leao} y cómo se resolvieron}
+\label{tab:decisiones}
+\footnotesize
+\begin{tabular}{@{}p{0.30\columnwidth}p{0.62\columnwidth}@{}}
+\toprule
+Aspecto & Decisión \\
+\midrule
+Signo de la Ec.~(1) original & Entropía binaria estándar, con signo negativo \\
+Estimación de $p(x)$ & Bagging de 50 árboles, predicción \textit{out-of-bag} \\
+Valor de $\epsilon$ & $10^{-6}$, para recortar $p$ a $[\epsilon,1-\epsilon]$ \\
+Primera iteración ($d_1=0$) & Perturbación de $10^{-3}$ desviaciones estándar, nula en atributos constantes \\
+Paso $\eta$ & Uniforme en $[0.01, 0.5]$, uno por sintético \\
+Parada aleatoria & Al inicio de cada iteración, como en el pseudocódigo \\
+Evaluación de $\Lobj$ & En la nueva posición $x^{t+1}$ \\
+Sin equilibrio al final & Se conserva la última posición \\
+Vecinos mayoritarios & Con distancia de Mahalanobis \\
+Covarianza $S$ & Solo con entrenamiento, regularizada: $S+10^{-6}I$ \\
+Redondeo de $N(x)$ & Mayor residuo, para que el total sea exacto \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+La implementación, en Python, sigue la interfaz de imbalanced-learn~\cite{lemaitre2017imblearn} y tiene 43 pruebas automáticas, entre ellas la verificación numérica del gradiente y el caso de atributos constantes.
+
+% =====================================================================================
+\section{Metodología}
+
+\subsection{Datos}
+
+Usamos dos tipos de datos. Los primeros son tres escenarios bidimensionales construidos para controlar el traslape. La clase mayoritaria son 500 puntos de una normal estándar centrada en el origen. La minoritaria son 50 puntos repartidos en tres subgrupos gaussianos de desviación 0.35, colocados a 30°, 150° y 270° y a una distancia del origen de 3.2, 2.0 o 1.1 según el traslape sea bajo, medio o alto. Son escenarios parecidos a las figuras ilustrativas del artículo original y permiten ver los sintéticos directamente. Cada escenario se genera una sola vez, con semilla fija, y se usa de forma ilustrativa; las conclusiones cuantitativas se apoyan en los datos reales.
+
+Los segundos son seis conjuntos del repositorio KEEL~\cite{alcala2011keel} tomados de la Tabla~1 de~\cite{tao2026leao}. Los elegimos para cubrir tres niveles de traslape según su proporción de minoritarios \textit{safe} (Tabla~\ref{tab:datos}). Pima y haberman forman parte del grupo que el autor usó para ajustar los parámetros de LEAO; los otros cuatro, del grupo de comparación. Calculamos el número de instancias, atributos, razón de desbalance (IR) y porcentaje \textit{safe}, y coinciden exactamente con los publicados. Esa coincidencia indica, además, que nuestra implementación de la tipología es la misma que usó el autor, y que él la calculó sobre los datos sin estandarizar. Como nuestro protocolo estandariza los atributos, la Tabla~\ref{tab:datos} incluye también el porcentaje \textit{safe} tras estandarizar, que cambia en tres conjuntos.
+
+\begin{table}[t]
+\centering
+\caption{Conjuntos de datos de KEEL utilizados}
+\label{tab:datos}
+\footnotesize
+\begin{tabular}{@{}lrrrrrl@{}}
+\toprule
+Conjunto & $n$ & $d$ & IR & \multicolumn{2}{c}{\textit{Safe} (\%)} & Traslape \\
+\cmidrule(lr){5-6}
+ & & & & crudo & estand. & \\
+\midrule
+new-thyroid2 & 215 & 5 & 5.14 & 60.00 & 68.57 & Bajo \\
+ecoli4 & 336 & 7 & 15.80 & 70.00 & 70.00 & Bajo \\
+pima & 768 & 8 & 1.87 & 32.09 & 29.85 & Medio \\
+ecoli3 & 336 & 7 & 8.60 & 28.57 & 28.57 & Medio \\
+haberman & 306 & 3 & 2.78 & 9.88 & 4.94 & Alto \\
+yeast4 & 1484 & 8 & 28.10 & 5.88 & 5.88 & Alto \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Protocolo experimental}
+
+Comparamos cuatro configuraciones: sin sobremuestreo (Original), SMOTE, Borderline-SMOTE y LEAO. Para SMOTE y Borderline-SMOTE usamos la implementación de imbalanced-learn con sus valores por defecto ($k=5$, $m=10$, variante \textit{borderline-1}). LEAO se ejecuta con los parámetros que recomienda su autor: $T=50$, $\alpha=1$, $k=3$, \stopprob$\,=0.3$ y Bagging para estimar $p(x)$. Los clasificadores son SVM con kernel RBF~\cite{cortes1995svm} y Random Forest de 100 árboles~\cite{breiman2001rf}, ambos con los valores por defecto de scikit-learn~\cite{pedregosa2011sklearn}. Elegimos estos dos porque el artículo original reporta mejoras significativas de LEAO con ambos y porque representan dos formas muy distintas de construir la frontera.
+
+Cada conjunto se evalúa con validación cruzada estratificada de cinco particiones, repetida tres veces (15 particiones por conjunto, 90 en total). En cada partición, el escalado estándar y el sobremuestreo se ajustan solo con el entrenamiento, y todos los métodos usan las mismas particiones y semillas. Medimos AUC, G-mean (media geométrica de sensibilidad y especificidad) y F-measure de la clase minoritaria. Para la AUC de SVM usamos la salida de su función de decisión.
+
+\subsection{Métricas de ubicación}
+
+Para responder P2 medimos dónde quedan los sintéticos respecto a los datos de entrenamiento originales. Un sintético \emph{invade} la zona mayoritaria si al menos cuatro de sus cinco vecinos más cercanos son mayoritarios; equivale a que, tratado como una instancia minoritaria más, sería de tipo \textit{rare} u \textit{outlier}. La \emph{tasa de invasión} es la proporción de sintéticos que cumplen esa condición. También registramos la distribución completa de tipos y la proporción de sintéticos cuyo minoritario original más cercano tiene entropía alta (al menos dos tercios de $\ln 2$, con la entropía estimada igual que en LEAO), que indica si el método se concentra en la frontera.
+
+Para LEAO guardamos además por qué terminó la optimización de cada sintético (equilibrio, parada aleatoria o límite de iteraciones), cuántos pasos dio y cuánto se alejó de su semilla.
+
+\subsection{Análisis estadístico}
+
+Para P1 calculamos el ranking promedio de cada método sobre los seis conjuntos y aplicamos la prueba de Friedman y la corrección de Holm con LEAO como control, siguiendo a Demšar~\cite{demsar2006} y García \textit{et al.}~\cite{garcia2010tests}; es el mismo análisis del artículo original. Con seis conjuntos la potencia de estas pruebas es baja, así que las tratamos como una guía y no como un veredicto. Para P3 calculamos, en cada una de las 90 particiones, la diferencia LEAO menos SMOTE en tasa de invasión y en cada métrica, y medimos su correlación de Spearman.
+
+% =====================================================================================
+\section{Resultados}
+
+\subsection{Desempeño de clasificación (P1)}
+
+La Tabla~\ref{tab:rankings} muestra los rankings promedio. Con SVM, LEAO obtiene el mejor ranking en G-mean y empata con Original en AUC; con Random Forest, SMOTE es el mejor en las tres métricas y LEAO queda segundo en G-mean y F-measure y tercero en AUC. La prueba de Friedman rechaza la igualdad de los cuatro métodos solo en dos casos (AUC con SVM y F-measure con RF, $p=0.035$). La prueba de Holm solo encuentra diferencias significativas de LEAO frente a Borderline-SMOTE en AUC con SVM ($p=0.042$) y frente a Original en G-mean con SVM ($p=0.022$). Frente a SMOTE ninguna comparación es significativa ($p\ge 0.50$). La segunda de esas diferencias debe tomarse con cautela, porque en G-mean con SVM la prueba de Friedman no alcanza la significancia ($p=0.051$) y, en rigor, la comparación posterior solo procede cuando la rechaza.
+
+\begin{table}[t]
+\centering
+\caption{Ranking promedio sobre seis conjuntos (1 = mejor). El asterisco marca diferencia significativa frente a LEAO según Holm ($p<0.05$)}
+\label{tab:rankings}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}llccccc@{}}
+\toprule
+Clasif. & Métrica & Original & SMOTE & Border. & LEAO & $p_{\mathrm{Fried.}}$ \\
+\midrule
+\multirow{3}{*}{SVM} & AUC & \textbf{2.00} & 2.17 & 3.83$^*$ & \textbf{2.00} & 0.035 \\
+ & G-mean & 3.67$^*$ & 2.25 & 2.42 & \textbf{1.67} & 0.051 \\
+ & F-measure & 3.00 & 2.42 & \textbf{2.08} & 2.50 & 0.665 \\
+\midrule
+\multirow{3}{*}{RF} & AUC & 2.17 & \textbf{2.00} & 3.50 & 2.33 & 0.172 \\
+ & G-mean & 3.50 & \textbf{1.67} & 2.83 & 2.00 & 0.060 \\
+ & F-measure & 3.33 & \textbf{1.50} & 3.17 & 2.00 & 0.035 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Los valores absolutos (Tabla~\ref{tab:gmean}) muestran por qué los rankings se mueven tan poco. Entre los tres métodos de sobremuestreo, la AUC promedio difiere en menos de 0.02 en todos los conjuntos y con ambos clasificadores. Las diferencias en G-mean son mayores pero no siguen un patrón claro: con SVM, LEAO es el mejor en ecoli4, pima y ecoli3; con Random Forest lo es en pima y haberman, y pierde con claridad en yeast4 (0.405 frente a 0.623 de SMOTE). En conjunto, el sobremuestreo sí ayuda frente a no hacer nada, sobre todo en G-mean, pero no reproducimos la superioridad de LEAO que reporta la Tabla~2 de~\cite{tao2026leao}.
+
+\begin{table*}[t]
+\centering
+\caption{G-mean y AUC promedio (15 particiones) por conjunto, método y clasificador. En negritas, el mejor de cada bloque}
+\label{tab:gmean}
+\footnotesize
+\begin{tabular}{@{}l cccc cccc @{\hspace{14pt}} cccc@{}}
+\toprule
+ & \multicolumn{4}{c}{G-mean, SVM} & \multicolumn{4}{c}{G-mean, Random Forest} & \multicolumn{4}{c}{AUC, SVM} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-9}\cmidrule(l){10-13}
+Conjunto & Orig. & SMOTE & Border. & LEAO & Orig. & SMOTE & Border. & LEAO & Orig. & SMOTE & Border. & LEAO \\
+\midrule
+new-thyroid2 & 0.958 & \textbf{0.990} & \textbf{0.990} & 0.985 & \textbf{0.969} & 0.956 & 0.934 & 0.964 & \textbf{0.999} & \textbf{0.999} & 0.998 & \textbf{0.999} \\
+ecoli4 & 0.889 & 0.882 & 0.881 & \textbf{0.912} & 0.807 & \textbf{0.882} & 0.818 & 0.852 & \textbf{0.996} & 0.993 & 0.991 & 0.993 \\
+pima & 0.693 & 0.729 & 0.737 & \textbf{0.740} & 0.714 & 0.738 & 0.735 & \textbf{0.742} & 0.825 & 0.821 & 0.815 & \textbf{0.826} \\
+ecoli3 & 0.754 & 0.875 & 0.869 & \textbf{0.882} & 0.694 & \textbf{0.804} & 0.787 & 0.737 & 0.951 & \textbf{0.955} & 0.950 & 0.953 \\
+haberman & 0.396 & 0.584 & \textbf{0.617} & 0.587 & 0.456 & 0.543 & 0.540 & \textbf{0.572} & \textbf{0.700} & 0.690 & 0.688 & 0.693 \\
+yeast4 & 0.000 & \textbf{0.732} & 0.707 & 0.721 & 0.277 & \textbf{0.623} & 0.583 & 0.405 & 0.835 & \textbf{0.889} & 0.876 & 0.885 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\subsection{Ubicación en los escenarios 2D (P2)}
+
+La Fig.~\ref{fig:comparacion} muestra los sintéticos de cada método en los tres escenarios. SMOTE llena el interior de cada subgrupo minoritario y los segmentos entre puntos; Borderline-SMOTE se concentra en el lado de cada subgrupo que mira hacia la clase mayoritaria; LEAO forma una nube alrededor de los subgrupos, más ancha que la de los otros métodos y orientada también hacia afuera.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.6\textwidth]{fig_comparacion_2d.pdf}
+\caption{Sintéticos generados por cada método (columnas) en los tres escenarios de traslape (filas). Los triángulos naranjas son los sintéticos.}
+\label{fig:comparacion}
+\end{figure*}
+
+La parte superior de la Tabla~\ref{tab:ubicacion} pone cifras a esa impresión. Con traslape bajo la diferencia es más clara: casi la mitad de los sintéticos de LEAO están junto a minoritarios de entropía alta, contra uno de cada quince en SMOTE, de modo que los pesos de~\eqref{eq:pesos} hacen lo que el autor describe. La tasa de invasión de LEAO, sin embargo, es mayor que la de SMOTE en los tres escenarios.
+
+\begin{table}[t]
+\centering
+\caption{Tasa de invasión y proporción de sintéticos junto a minoritarios de entropía alta (\%). S = SMOTE, B = Borderline-SMOTE, L = LEAO}
+\label{tab:ubicacion}
+\footnotesize
+\setlength{\tabcolsep}{4.2pt}
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+ & \multicolumn{3}{c}{Invasión} & \multicolumn{3}{c}{Entropía alta} \\
+\cmidrule(lr){2-4}\cmidrule(l){5-7}
+Datos & S & B & L & S & B & L \\
+\midrule
+2D, traslape bajo & 0.2 & 0.9 & 7.8 & 6.9 & 31.6 & 45.8 \\
+2D, traslape medio & 8.4 & 10.9 & 10.7 & 76.0 & 82.0 & 78.9 \\
+2D, traslape alto & 38.9 & 27.8 & 47.1 & 50.9 & 51.6 & 57.3 \\
+\midrule
+new-thyroid2 & 0.8 & 2.5 & 1.8 & 23.9 & 44.5 & 60.5 \\
+ecoli4 & 5.4 & 16.4 & 10.7 & 26.1 & 32.9 & 52.7 \\
+pima & 6.8 & 9.3 & 10.4 & 69.6 & 75.9 & 80.2 \\
+ecoli3 & 8.8 & 10.1 & 12.0 & 56.7 & 67.8 & 77.1 \\
+haberman & 19.8 & 18.3 & 20.0 & 61.1 & 61.1 & 76.2 \\
+yeast4 & 29.2 & 15.2 & 28.6 & 46.2 & 54.7 & 69.8 \\
+\midrule
+Promedio KEEL & 11.8 & 12.0 & 13.9 & 47.3 & 56.2 & 69.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ubicación en los datos reales (P2)}
+
+En los conjuntos de KEEL se repite el patrón (parte inferior de la Tabla~\ref{tab:ubicacion} y Fig.~\ref{fig:invasion}). LEAO es el método que más se concentra en la frontera en los seis conjuntos, pero su tasa de invasión promedio es la más alta de los tres. Invade más que SMOTE en cuatro conjuntos y prácticamente lo mismo en haberman y yeast4. La Fig.~\ref{fig:invasion}(b) muestra el reverso de esa concentración: LEAO produce menos sintéticos \textit{safe} que SMOTE (38.1\,\% frente a 47.7\,\%), aunque más que Borderline-SMOTE (30.3\,\%).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\textwidth]{fig_invasion_real.pdf}
+\caption{(a) Tasa de invasión por conjunto y método, ordenados de menor a mayor traslape. (b) Distribución de tipos de los sintéticos, promedio sobre los seis conjuntos.}
+\label{fig:invasion}
+\end{figure*}
+
+La respuesta a P2 es, por tanto, negativa: concentrarse en la frontera no protege a LEAO de invadir la zona mayoritaria.
+
+\subsection{Ubicación frente a desempeño (P3)}
+
+Aunque la diferencia de invasión entre LEAO y SMOTE es pequeña (2.1 puntos porcentuales en promedio; LEAO invade más en el 66\,\% de las particiones), podría bastar para explicar las diferencias de desempeño. La Fig.~\ref{fig:p3} descarta esa posibilidad. Las correlaciones de Spearman entre la diferencia de invasión y la diferencia de desempeño, partición por partición, son todas cercanas a cero: $\rho=0.09$ y $0.12$ para AUC y G-mean con SVM, y $\rho=0.05$ y $0.11$ con Random Forest, con $p\ge 0.26$ en los cuatro casos. Además, el signo de las cuatro correlaciones es positivo: si acaso, las particiones donde LEAO invade más son aquellas en las que rinde un poco mejor, lo contrario de lo que supone el argumento del método. Los puntos se agrupan más por conjunto que por invasión: lo que más determina si LEAO gana o pierde frente a SMOTE es el conjunto de datos y el clasificador, no cuántos sintéticos caen en la zona mayoritaria.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.68\textwidth]{fig_p3_invasion_vs_auc.pdf}
+\caption{Diferencia de invasión frente a diferencia de desempeño (LEAO menos SMOTE) en cada una de las 90 particiones. El título de cada panel indica la correlación de Spearman.}
+\label{fig:p3}
+\end{figure*}
+
+\subsection{Comportamiento de la optimización}
+
+Para entender de dónde viene la invasión, revisamos qué hace realmente la optimización. Con \stopprob$\,=0.3$, la probabilidad de seguir después de $t$ iteraciones es $0.7^t$, así que un sintético que no alcanza el equilibrio da en promedio $0.7/0.3\approx 2.3$ pasos, y el 30\,\% se detiene antes de dar el primero. En los datos reales, entre el 76\,\% y el 99\,\% de los sintéticos termina por la parada aleatoria y solo entre el 1\,\% y el 24\,\% alcanza el equilibrio. En promedio dan entre 1.7 y 2.4 pasos y se alejan de su semilla entre 0.22 y 0.31 desviaciones estándar. En los escenarios 2D las cifras son parecidas. Con los parámetros recomendados, LEAO se comporta casi como un generador de ruido local alrededor de semillas elegidas por entropía.
+
+Esto sugería una hipótesis: quizá la parada aleatoria impide que los sintéticos lleguen a la posición que el método busca, y sin ella LEAO invadiría menos. Para comprobarlo repetimos el experimento con \stopprob$\,\in\{0, 0.1, 0.3, 0.5\}$, con las mismas particiones y semillas. La variante 0.3 reproduce exactamente los resultados anteriores, lo que sirve de control. La Tabla~\ref{tab:ablacion} y la Fig.~\ref{fig:ablacion} muestran el resultado, que es el contrario del esperado: cuanto más se optimiza, más se invade, y ocurre en los seis conjuntos. Sin parada aleatoria, la invasión sube a 19.9\,\% y los \textit{outliers} a 4.3\,\%. Aun así, solo el 44.6\,\% de los sintéticos llega al equilibrio; el resto agota las 50 iteraciones.
+
+\begin{table*}[t]
+\centering
+\caption{Efecto de \stopprob\ en la optimización, la ubicación y el desempeño de LEAO. Promedio sobre los seis conjuntos de KEEL; desplazamiento en desviaciones estándar}
+\label{tab:ablacion}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lccccccccc@{}}
+\toprule
+ & \multicolumn{4}{c}{Optimización} & \multicolumn{3}{c}{Ubicación} & \multicolumn{2}{c}{G-mean} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-8}\cmidrule(l){9-10}
+Método & Equilibrio (\%) & Límite de iter. (\%) & Pasos & Desplazamiento & Invasión (\%) & \textit{Outliers} (\%) & \textit{Safe} (\%) & SVM & RF \\
+\midrule
+LEAO, \stopprob$\,=0$ & 44.6 & 55.4 & 31.7 & 1.07 & 19.9 & 4.3 & 34.5 & \textbf{0.821} & 0.714 \\
+LEAO, \stopprob$\,=0.1$ & 24.5 & 0.2 & 6.8 & 0.54 & 16.1 & 1.6 & 37.1 & 0.811 & 0.713 \\
+LEAO, \stopprob$\,=0.3$ & 12.1 & 0.0 & 2.1 & 0.28 & 13.9 & 0.5 & 38.1 & 0.804 & 0.712 \\
+LEAO, \stopprob$\,=0.5$ & 6.5 & 0.0 & 0.9 & 0.16 & 13.0 & 0.2 & 38.6 & 0.799 & 0.711 \\
+SMOTE & --- & --- & --- & --- & \textbf{11.8} & 0.7 & \textbf{47.7} & 0.798 & \textbf{0.758} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.72\textwidth]{fig_ablacion_stop_prob.pdf}
+\caption{Efecto de \stopprob\ en LEAO: (a) motivo por el que termina la optimización de cada sintético, (b) tasa de invasión y (c) G-mean. Las líneas discontinuas corresponden a SMOTE.}
+\label{fig:ablacion}
+\end{figure*}
+
+El desempeño reacciona de forma distinta según el clasificador. Con SVM, más optimización sube un poco el G-mean (de 0.804 a 0.821); con Random Forest no cambia y se mantiene por debajo de SMOTE. En la Sección~\ref{sec:invadir} volvemos sobre esto. La parada aleatoria, entonces, no estorba a LEAO, sino que lo frena. El valor recomendado de 0.3 funciona precisamente porque limita una optimización que, dejada correr, empeora la ubicación.
+
+% =====================================================================================
+\section{Discusión}
+
+\subsection{Dónde está el equilibrio}
+
+El resultado de la Tabla~\ref{tab:ablacion} tiene una explicación directa a partir de~\eqref{eq:objetivo}. Tomando logaritmos, $\Lobj(x)=0$ equivale a
+\begin{equation}
+\dM(x,\xmin) - \dM(x,\xmaj) = c, \qquad c = \frac{1}{\alpha}\ln\frac{\Hent(\xmin)}{\Hent(\xmaj)}.
+\label{eq:equilibrio}
+\end{equation}
+En el espacio de Mahalanobis, el conjunto de equilibrio es una hoja de hiperboloide (una rama de hipérbola en 2D) con focos en la semilla y en el vecino mayoritario. Si ambos tuvieran la misma entropía, $c=0$ y la curva sería la mediatriz entre ellos. Pero LEAO elige precisamente las semillas de entropía alta, y sus vecinos mayoritarios suelen estar más seguros de su clase. En ese caso $c>0$ y, sobre el segmento que une ambos puntos, el equilibrio queda a una distancia $(D+c)/2$ de la semilla, con $D=\dM(\xmin,\xmaj)$: más allá del punto medio, del lado del vecino mayoritario. Más aún, como $\dM(x,\xmin)-\dM(x,\xmaj)\le D$ para todo $x$, cuando $c\ge D$ la curva no existe (salvo el caso límite $c=D$, en que se reduce a la semirrecta que sigue al vecino). Entonces $\Lobj>0$ en todo el espacio y el sintético nunca alcanza el equilibrio.
+
+\begin{table}[t]
+\centering
+\caption{Posición del equilibrio $\Lobj=0$ en los pares semilla--vecino usados por LEAO. Posición: 0.5 es el punto medio del segmento y 1 es el vecino mayoritario; los pares sin equilibrio cuentan como 1}
+\label{tab:equilibrio}
+\footnotesize
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Conjunto & $c>0$ (\%) & Sin equilibrio (\%) & Posición mediana \\
+\midrule
+new-thyroid2 & 76.6 & 50.8 & 0.91 \\
+ecoli4 & 89.6 & 74.1 & 1.00 \\
+pima & 57.1 & 8.6 & 0.51 \\
+ecoli3 & 54.0 & 17.3 & 0.54 \\
+haberman & 61.1 & 19.4 & 0.54 \\
+yeast4 & 61.8 & 24.3 & 0.56 \\
+\midrule
+Promedio & 66.7 & 32.4 & 0.68 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Para ver cuánto pesa esto en la práctica, calculamos $c$ y $D$ en todos los pares semilla--vecino que LEAO usó en el experimento (Tabla~\ref{tab:equilibrio}). En el 66.7\,\% de los pares la semilla tiene más entropía que su vecino, y en el 32.4\,\% el equilibrio no existe. La posición mediana del equilibrio nunca queda del lado de la semilla: en los conjuntos de traslape medio y alto está apenas pasado el punto medio, y en los de traslape bajo, casi sobre el vecino. Medir sobre el segmento simplifica la geometría, pero indica de qué lado queda el equilibrio. En los conjuntos de traslape bajo el efecto es extremo: las semillas de la frontera tienen entropía apreciable, pero sus vecinos mayoritarios están casi seguros de su clase, y en ecoli4 el 74\,\% de los pares no tiene equilibrio. Eso explica que solo el 1\,\% de los sintéticos de ecoli4 lo alcance y que, sin parada aleatoria, el 93\,\% agote las iteraciones.
+
+Así, ``no cruzar $\Lobj=0$'' no equivale a ``no cruzar la frontera entre clases''. La función adversarial está construida con dos puntos y sus entropías, no con la frontera real, y el desequilibrio de entropías que el propio método provoca al elegir sus semillas desplaza el equilibrio hacia la clase mayoritaria.
+
+\subsection{Invadir no siempre es perjudicial}
+\label{sec:invadir}
+
+Los resultados también matizan la premisa de la que parte LEAO. Que un sintético caiga en la zona mayoritaria desplaza la frontera del clasificador hacia esa clase: aumenta la sensibilidad a costa de la especificidad. Para una métrica como G-mean, que premia el equilibrio entre ambas, ese desplazamiento puede ser beneficioso cuando el clasificador original ignora a la minoría. Esto ayudaría a explicar que, con SVM, la variante sin parada aleatoria sea a la vez la que más invade y la de mayor G-mean, y que en P3 las correlaciones, aunque no significativas, sean positivas. La tasa de invasión describe dónde quedan los sintéticos, pero no basta para juzgar si esa ubicación es buena o mala.
+
+\subsection{Diferencias con el artículo original}
+
+Hay varias razones posibles para que nuestros resultados de desempeño difieran de los del artículo original, además de la ubicación de los sintéticos. Usamos seis conjuntos y no 48, dos clasificadores y no cuatro, y comparamos con dos métodos y no con doce; un ranking promedio sobre doce competidores puede favorecer a un método que es consistentemente bueno aunque no sea el mejor frente a SMOTE. También es posible que alguna de nuestras decisiones de la Tabla~\ref{tab:decisiones} difiera de la implementación del autor, que no está disponible. Lo que sí podemos afirmar es que, con una implementación fiel al texto y verificada, las ventajas no aparecen en estos datos.
+
+LEAO también es más costoso. Tarda entre 0.09 y 0.16~s por partición, frente a 0.002--0.003~s de SMOTE, unas 50 veces más; la mayor parte del tiempo se va en el Bagging que estima $p(x)$.
+
+\subsection{Limitaciones}
+
+Además de la escala reducida, ya comentada, hay otras limitaciones. La tasa de invasión depende de una definición basada en cinco vecinos euclidianos sobre los datos estandarizados; otras definiciones podrían dar cifras distintas, aunque el sentido de las comparaciones debería mantenerse porque todos los métodos se miden igual. Los escenarios 2D se generaron con una sola semilla. Por último, no exploramos otros valores de $\alpha$ ni de $k$: un $\alpha$ mayor reduce $c$ en~\eqref{eq:equilibrio} y acercaría el equilibrio al punto medio, lo que es una dirección natural para corregir el método.
+
+% =====================================================================================
+\section{Conclusiones}
+
+Implementamos LEAO a partir de su descripción, verificamos su formulación y medimos dónde coloca sus ejemplos sintéticos. Respecto a P1, LEAO tiene un desempeño comparable al de SMOTE y no lo supera de forma significativa en ninguna métrica ni clasificador. Respecto a P2, LEAO concentra sus sintéticos en la frontera como promete, pero invade la zona mayoritaria un poco más que SMOTE, no menos. Respecto a P3, las diferencias de ubicación entre ambos métodos no explican las diferencias de desempeño.
+
+De las tres ideas que componen LEAO, la selección de semillas por entropía es la que funciona como se describe. La optimización adversarial, en cambio, aumenta la invasión en lugar de reducirla, y la parada aleatoria, presentada como una fuente de diversidad, es en la práctica lo que la contiene.
+
+La expresión~\eqref{eq:equilibrio} sugiere correcciones sencillas: normalizar las entropías de cada par para que el equilibrio caiga en la mediatriz, o detener la optimización al cruzarla. También sería útil repetir el análisis de ubicación con más conjuntos y con los clasificadores restantes del artículo original. El código y los scripts que generan todas las tablas y figuras de este trabajo están disponibles para su revisión.
+
+\bibliographystyle{IEEEtran}
+\footnotesize
+\bibliography{referencias}
+
+\end{document}
